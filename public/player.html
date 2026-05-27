@@ -1,0 +1,696 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>派對遊戲 — 玩家</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdn.socket.io/4.8.1/socket.io.min.js" crossorigin="anonymous"></script>
+  <script src="/js/app-version.js"></script>
+  <script src="/js/avatars-data.js"></script>
+  <script src="/js/final-settlement.js"></script>
+  <script src="/js/lobby-shake.js"></script>
+  <style>
+    @keyframes screenFadeIn {
+      from { opacity: 0; transform: translateY(6px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+    .screen-enter { animation: screenFadeIn 0.35s ease-out both; }
+    @keyframes captureFlash {
+      0% { opacity: 0; }
+      35% { opacity: 0.55; }
+      100% { opacity: 0; }
+    }
+    .cam-flash-once { animation: captureFlash 0.22s ease-out; }
+    .avatar-pick.selected {
+      box-shadow: 0 0 0 3px rgb(251 191 36);
+      transform: scale(1.08);
+    }
+    @keyframes lobbyFloat {
+      0%, 100% { transform: translateY(0); }
+      50% { transform: translateY(-6px); }
+    }
+    .lobby-avatar-float { animation: lobbyFloat 3s ease-in-out infinite; }
+    @keyframes finalSettleTitleIn {
+      from { opacity: 0; transform: translateY(0.5rem); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+    .final-settle-title-in { animation: finalSettleTitleIn 0.4s ease-out both; }
+    @keyframes finalSettleTeamIn {
+      from { opacity: 0; transform: scale(0.96); }
+      to { opacity: 1; transform: scale(1); }
+    }
+    .final-settle-team-in { animation: finalSettleTeamIn 0.45s ease-out both; }
+    @keyframes finalSettleRowIn {
+      from { opacity: 0; transform: translateX(-0.5rem); }
+      to { opacity: 1; transform: translateX(0); }
+    }
+    .final-settle-row-in { animation: finalSettleRowIn 0.38s ease-out both; }
+  </style>
+</head>
+<body class="min-h-screen bg-slate-950 text-slate-100 antialiased">
+  <!-- 加入 -->
+  <div id="joinScreen" class="screen-shell mx-auto flex min-h-screen max-w-md flex-col justify-center px-4 py-8">
+    <h1 class="text-2xl font-bold text-white">加入派對</h1>
+    <p class="mt-2 text-sm text-slate-400">設定暱稱與頭貼，進入大廳等待主機開始。</p>
+
+    <label class="mt-6 text-xs font-medium text-slate-500">房號（4 位數）</label>
+    <input id="roomInput" inputmode="numeric" maxlength="4" pattern="[0-9]*"
+      class="mt-1 rounded-xl border border-slate-700 bg-slate-900 px-4 py-3 font-mono text-lg tracking-widest text-white focus:border-amber-500 focus:outline-none" />
+
+    <label class="mt-4 text-xs font-medium text-slate-500">暱稱（最多 12 字）</label>
+    <input id="nameInput" maxlength="12"
+      class="mt-1 rounded-xl border border-slate-700 bg-slate-900 px-4 py-3 text-white focus:border-amber-500 focus:outline-none" />
+
+    <label class="mt-4 text-xs font-medium text-slate-500">選擇頭貼</label>
+    <div id="avatarGrid" class="mt-2 grid grid-cols-6 gap-2"></div>
+
+    <p id="joinError" class="mt-3 hidden text-sm text-rose-400"></p>
+    <button id="joinBtn" type="button"
+      class="mt-6 rounded-xl bg-amber-500 py-3 text-lg font-bold text-slate-950 hover:bg-amber-400">
+      進入大廳
+    </button>
+  </div>
+
+  <!-- 等待大廳（可改頭貼） -->
+  <div id="lobbyScreen" class="screen-shell mx-auto hidden max-w-md px-4 py-8">
+    <p class="text-center text-sm text-emerald-300">派對大廳</p>
+    <p id="waitRoom" class="mt-1 text-center font-mono text-3xl font-bold text-white"></p>
+    <p id="waitCap" class="mt-1 text-center text-xs text-slate-500"></p>
+
+    <div class="mt-8 flex flex-col items-center">
+      <div id="lobbyAvatarPreview"
+        class="lobby-avatar-float flex h-24 w-24 items-center justify-center rounded-full border-4 border-slate-700 text-5xl shadow-lg"
+        style="background: linear-gradient(145deg, #3b82f6, #1e293b);">
+        😀
+      </div>
+      <p id="lobbyNamePreview" class="mt-4 text-xl font-bold text-white">玩家</p>
+      <p class="mt-2 text-center text-sm text-slate-400">主機畫面上會看到代表你的飄動小球</p>
+      <p id="shakeHint" class="mt-2 text-center text-xs text-amber-400/90">晃動手機可讓小球跳躍</p>
+      <button id="enableShakeBtn" type="button"
+        class="mt-2 hidden rounded-lg border border-amber-600/50 bg-amber-600/15 px-3 py-1.5 text-xs text-amber-100">
+        啟用晃動跳躍
+      </button>
+    </div>
+
+    <div class="mt-8 rounded-2xl border border-slate-800 bg-slate-900/60 p-4">
+      <p class="text-xs font-medium text-slate-400">在大廳可修改</p>
+      <label class="mt-3 block text-xs text-slate-500">暱稱</label>
+      <input id="lobbyNameInput" maxlength="12"
+        class="mt-1 w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-white focus:border-amber-500 focus:outline-none" />
+      <label class="mt-3 block text-xs text-slate-500">頭貼</label>
+      <div id="lobbyAvatarGrid" class="mt-2 grid grid-cols-6 gap-2"></div>
+      <button id="saveProfileBtn" type="button"
+        class="mt-4 w-full rounded-xl border border-amber-600/50 bg-amber-600/15 py-2.5 text-sm font-semibold text-amber-100 hover:bg-amber-600/25">
+        儲存變更
+      </button>
+      <p id="profileSaved" class="mt-2 hidden text-center text-xs text-emerald-400">已更新</p>
+    </div>
+
+    <!-- 選擇隊伍 -->
+    <div class="mt-6 rounded-2xl border border-slate-800 bg-slate-900/60 p-4">
+      <p class="text-xs font-medium text-slate-400">選擇隊伍</p>
+      <p id="teamWarning" class="mt-1 text-xs text-rose-400 hidden">請選擇隊伍，否則主機無法開始遊戲。</p>
+      <div class="mt-3 grid grid-cols-2 gap-3">
+        <button id="teamFoxBtn" type="button"
+          class="team-btn flex flex-col items-center gap-1 rounded-xl border-2 border-slate-700 bg-slate-950 py-4 text-2xl transition hover:border-orange-400"
+          data-team="fox">
+          🦊
+          <span class="text-sm font-semibold text-slate-300">狐狸隊</span>
+        </button>
+        <button id="teamPenguinBtn" type="button"
+          class="team-btn flex flex-col items-center gap-1 rounded-xl border-2 border-slate-700 bg-slate-950 py-4 text-2xl transition hover:border-sky-400"
+          data-team="penguin">
+          🐧
+          <span class="text-sm font-semibold text-slate-300">企鵝隊</span>
+        </button>
+      </div>
+      <p id="myTeamLabel" class="mt-3 text-center text-sm text-slate-400"></p>
+    </div>
+
+    <p class="mt-6 text-center text-slate-500">等待主機選擇遊戲並開始…</p>
+    <ul id="lobbyPlayerList" class="mt-4 max-h-40 space-y-1 overflow-y-auto text-sm text-slate-400"></ul>
+  </div>
+
+  <!-- 色彩尋寶 -->
+  <div id="gameScreen" class="screen-shell mx-auto hidden max-w-lg px-3 pb-10 pt-4">
+    <div class="mb-3 flex items-center justify-between text-sm">
+      <span id="whoami" class="text-slate-400"></span>
+      <span id="roundSmall" class="font-mono text-amber-300"></span>
+    </div>
+    <div class="relative overflow-hidden rounded-2xl border border-slate-800 bg-black shadow-xl">
+      <div id="flashOverlay" class="pointer-events-none absolute inset-0 z-20 bg-white opacity-0"></div>
+      <video id="cam" class="block w-full object-cover" playsinline autoplay muted></video>
+      <canvas id="hiddenCanvas" class="hidden"></canvas>
+      <div class="pointer-events-none absolute inset-0 flex items-center justify-center">
+        <div class="relative h-[50px] w-[50px] rounded-md border-2 border-white/90 shadow-[0_0_0_9999px_rgba(0,0,0,0.35)]"></div>
+      </div>
+      <div class="absolute bottom-3 left-3 right-3 flex items-center justify-between rounded-xl bg-black/55 px-3 py-2 text-xs backdrop-blur">
+        <span>中央 50×50 平均取色</span>
+        <span id="timerSmall" class="font-mono text-lg text-amber-300">20</span>
+      </div>
+    </div>
+    <div class="mt-4 grid grid-cols-2 gap-3">
+      <div class="rounded-xl border border-slate-800 bg-slate-900/70 p-3 text-center">
+        <p class="text-xs text-slate-500">目標色</p>
+        <div id="targetMini" class="mx-auto mt-2 h-14 w-full max-w-[8rem] rounded-lg border border-slate-700"></div>
+        <p id="targetMiniHex" class="mt-2 font-mono text-xs text-slate-400">#——</p>
+      </div>
+      <div class="rounded-xl border border-slate-800 bg-slate-900/70 p-3 text-center">
+        <p class="text-xs text-slate-500">本關最佳</p>
+        <div id="lastCap" class="mx-auto mt-2 h-14 w-full max-w-[8rem] rounded-lg border border-slate-700 bg-slate-800"></div>
+        <p id="lastCapInfo" class="mt-2 font-mono text-xs text-slate-400">—</p>
+      </div>
+    </div>
+    <button id="captureBtn" type="button" disabled
+      class="mt-5 w-full rounded-xl bg-emerald-500 py-4 text-lg font-bold text-slate-950 disabled:bg-slate-700 disabled:text-slate-500">
+      捕捉顏色
+    </button>
+    <p id="captureHint" class="mt-2 text-center text-xs text-slate-500"></p>
+    <div id="revealStrip" class="mt-4 hidden max-h-44 overflow-y-auto rounded-xl border border-purple-800/45 bg-slate-900/85 p-3">
+      <p class="text-xs text-purple-300">本關結算</p>
+      <ul id="playerRevealList" class="mt-2 space-y-2 text-sm"></ul>
+    </div>
+    <div id="readyBar" class="mt-4 hidden rounded-xl border border-amber-800/60 bg-amber-950/40 p-4 text-center">
+      <button id="readyBtn" type="button"
+        class="w-full rounded-xl bg-amber-500 py-3 font-bold text-slate-950">我準備好了</button>
+    </div>
+    <p id="camHint" class="mt-4 text-center text-xs text-slate-500"></p>
+  </div>
+
+  <div id="overScreen" class="screen-shell mx-auto hidden max-w-md px-4 py-16 text-center">
+    <h2 id="overTitle" class="text-2xl font-bold text-emerald-200">遊戲結束</h2>
+    <p id="overMsg" class="mt-2 text-slate-300"></p>
+    <div id="overTeamResult" class="mt-6 hidden w-full"></div>
+    <p class="mt-6 text-xs font-medium uppercase tracking-wider text-slate-500">個人總分</p>
+    <ul id="overRank" class="mx-auto mt-3 max-w-sm space-y-2 text-left text-sm"></ul>
+    <p id="overReturnHint" class="mt-6 hidden text-sm text-slate-500">即將回到派對大廳…</p>
+  </div>
+
+  <script>
+    (function () {
+      const params = new URLSearchParams(location.search);
+      const presetRoom = (params.get("room") || "").trim();
+
+      const joinScreen = document.getElementById("joinScreen");
+      const lobbyScreen = document.getElementById("lobbyScreen");
+      const gameScreen = document.getElementById("gameScreen");
+      const overScreen = document.getElementById("overScreen");
+
+      const roomInput = document.getElementById("roomInput");
+      const nameInput = document.getElementById("nameInput");
+      const avatarGrid = document.getElementById("avatarGrid");
+      const lobbyAvatarGrid = document.getElementById("lobbyAvatarGrid");
+      const joinBtn = document.getElementById("joinBtn");
+      const joinError = document.getElementById("joinError");
+      const lobbyAvatarPreview = document.getElementById("lobbyAvatarPreview");
+      const lobbyNamePreview = document.getElementById("lobbyNamePreview");
+      const lobbyNameInput = document.getElementById("lobbyNameInput");
+      const saveProfileBtn = document.getElementById("saveProfileBtn");
+      const profileSaved = document.getElementById("profileSaved");
+      const lobbyPlayerList = document.getElementById("lobbyPlayerList");
+
+      const socket = io({ query: { role: "player" } });
+
+      let joined = false;
+      let selectedAvatarId = "blue";
+      let avatarsCatalog = window.PARTY_AVATARS || [];
+      let myPlayerId = null;
+      let roundEndsAt = 0;
+      let timerId = null;
+      let stream = null;
+      let lastTeamScores = { fox: 0, penguin: 0 };
+      let settlementPlaying = false;
+      let pendingReturnLobby = false;
+      let returnLobbyTimer = null;
+      let settlementSafetyTimer = null;
+      let shakeEnabled = false;
+
+      if (presetRoom) roomInput.value = presetRoom;
+
+      renderAvatarPicker(avatarGrid, (a) => {});
+
+      function escapeHtml(s) {
+        return String(s)
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;");
+      }
+
+      function rgbToHex(r, g, b) {
+        const h = (n) => n.toString(16).padStart(2, "0");
+        return ("#" + h(r) + h(g) + h(b)).toUpperCase();
+      }
+
+      function renderAvatarPicker(container, onSelect) {
+        container.innerHTML = "";
+        avatarsCatalog.forEach((a) => {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className =
+            "avatar-pick flex h-11 w-11 items-center justify-center rounded-full border border-slate-700 text-xl transition " +
+            (a.id === selectedAvatarId ? "selected" : "");
+          btn.style.backgroundColor = a.color + "33";
+          btn.textContent = a.emoji;
+          btn.title = a.id;
+          btn.addEventListener("click", () => {
+            selectedAvatarId = a.id;
+            onSelect(a);
+            container.querySelectorAll(".avatar-pick").forEach((el) => {
+              el.classList.toggle("selected", el.title === a.id);
+            });
+          });
+          container.appendChild(btn);
+        });
+      }
+
+      function updateProfilePreview(name, emoji, color) {
+        lobbyAvatarPreview.textContent = emoji || "😀";
+        lobbyAvatarPreview.style.background =
+          "linear-gradient(145deg, " + (color || "#3b82f6") + ", #1e293b)";
+        lobbyNamePreview.textContent = name || "玩家";
+        lobbyNameInput.value = name || "";
+      }
+
+      function isOverScreenVisible() {
+        return !overScreen.classList.contains("hidden");
+      }
+
+      function onShakeEnabled() {
+        shakeEnabled = true;
+        var hint = document.getElementById("shakeHint");
+        var btn = document.getElementById("enableShakeBtn");
+        if (hint) hint.textContent = "晃動手機，讓你的小球跳起來！";
+        if (btn) btn.classList.add("hidden");
+      }
+
+      function startLobbyShake() {
+        if (!window.LobbyShake || shakeEnabled) return;
+
+        if (window.ShakeDetector && ShakeDetector.needsPermission()) {
+          var btn = document.getElementById("enableShakeBtn");
+          if (btn) btn.classList.remove("hidden");
+          return;
+        }
+
+        LobbyShake.start(function () {
+          socket.emit("player:lobby_jump");
+        }).then(function (ok) {
+          if (ok) onShakeEnabled();
+        });
+      }
+
+      function stopLobbyShake() {
+        shakeEnabled = false;
+        if (window.LobbyShake) LobbyShake.stop();
+      }
+
+      function showOnly(screenEl) {
+        if (screenEl === lobbyScreen) startLobbyShake();
+        else stopLobbyShake();
+
+        if (screenEl !== overScreen && screenEl !== lobbyScreen) {
+          if (window.FinalSettlement) FinalSettlement.cancel();
+          if (returnLobbyTimer) {
+            clearTimeout(returnLobbyTimer);
+            returnLobbyTimer = null;
+          }
+        }
+        if (screenEl !== overScreen && !settlementPlaying) {
+          clearSettlementSafetyTimer();
+        }
+        [joinScreen, lobbyScreen, gameScreen, overScreen].forEach((n) => {
+          n.classList.toggle("hidden", n !== screenEl);
+          if (n === screenEl) {
+            n.classList.remove("screen-enter");
+            void n.offsetWidth;
+            n.classList.add("screen-enter");
+          }
+        });
+      }
+
+      function clearSettlementSafetyTimer() {
+        if (settlementSafetyTimer) {
+          clearTimeout(settlementSafetyTimer);
+          settlementSafetyTimer = null;
+        }
+      }
+
+      function returnToLobbyAfterSettlement() {
+        clearSettlementSafetyTimer();
+        settlementPlaying = false;
+        pendingReturnLobby = false;
+        showOnly(lobbyScreen);
+        startCamera();
+      }
+
+      function scheduleReturnToLobby() {
+        if (returnLobbyTimer) clearTimeout(returnLobbyTimer);
+        returnLobbyTimer = setTimeout(returnToLobbyAfterSettlement, 2000);
+      }
+
+      function finishPlayerSettlement(data) {
+        if (!settlementPlaying && !pendingReturnLobby) return;
+        clearSettlementSafetyTimer();
+        if (data.teamScores) {
+          lastTeamScores = {
+            fox: data.teamScores.fox != null ? data.teamScores.fox : 0,
+            penguin: data.teamScores.penguin != null ? data.teamScores.penguin : 0,
+          };
+        }
+        settlementPlaying = false;
+        scheduleReturnToLobby();
+      }
+
+      function playGameOverSettlement(data) {
+        clearSettlementSafetyTimer();
+        const prevTeamScores = { fox: lastTeamScores.fox, penguin: lastTeamScores.penguin };
+        settlementPlaying = true;
+        pendingReturnLobby = true;
+        if (returnLobbyTimer) {
+          clearTimeout(returnLobbyTimer);
+          returnLobbyTimer = null;
+        }
+        stopLobbyShake();
+        overScreen.classList.remove("hidden");
+        joinScreen.classList.add("hidden");
+        lobbyScreen.classList.add("hidden");
+        gameScreen.classList.add("hidden");
+        document.getElementById("overReturnHint").classList.add("hidden");
+        settlementSafetyTimer = setTimeout(function () {
+          finishPlayerSettlement(data);
+        }, 15000);
+        if (!window.FinalSettlement) {
+          finishPlayerSettlement(data);
+          return;
+        }
+        FinalSettlement.animate({
+          ranking: data.ranking || [],
+          teamScores: data.teamScores,
+          prevTeamScores: prevTeamScores,
+          message: data.message || "",
+          containers: {
+            titleEl: document.getElementById("overTitle"),
+            messageEl: document.getElementById("overMsg"),
+            teamEl: document.getElementById("overTeamResult"),
+            listEl: document.getElementById("overRank"),
+            ctaEl: document.getElementById("overReturnHint"),
+          },
+          onComplete: function () {
+            finishPlayerSettlement(data);
+          },
+        });
+      }
+
+      function showJoinError(msg) {
+        joinError.textContent = msg;
+        joinError.classList.remove("hidden");
+      }
+
+      function renderLobbyPlayers(players) {
+        lobbyPlayerList.innerHTML = "";
+        (players || []).forEach((p) => {
+          const li = document.createElement("li");
+          li.className = "flex items-center gap-2";
+          li.innerHTML =
+            '<span class="text-lg">' +
+            escapeHtml(p.avatarEmoji || "😀") +
+            "</span><span>" +
+            escapeHtml(p.name) +
+            "</span>";
+          lobbyPlayerList.appendChild(li);
+        });
+      }
+
+      joinBtn.addEventListener("click", () => {
+        joinError.classList.add("hidden");
+        const roomId = roomInput.value.trim();
+        const name = nameInput.value.trim();
+        if (!/^\d{4}$/.test(roomId)) {
+          showJoinError("房號需為 4 位數字。");
+          return;
+        }
+        if (!name) {
+          showJoinError("請輸入暱稱。");
+          return;
+        }
+        socket.emit("player:join", { roomId, name, avatarId: selectedAvatarId });
+      });
+
+      saveProfileBtn.addEventListener("click", () => {
+        profileSaved.classList.add("hidden");
+        socket.emit("player:update_profile", {
+          name: lobbyNameInput.value.trim(),
+          avatarId: selectedAvatarId,
+        });
+      });
+
+      let myTeam = null;
+      const TEAM_META = {
+        fox:     { name: "狐狸隊", emoji: "🦊", border: "border-orange-400", text: "text-orange-300" },
+        penguin: { name: "企鵝隊", emoji: "🐧", border: "border-sky-400",    text: "text-sky-300"    },
+      };
+
+      function updateTeamUI(team) {
+        myTeam = team;
+        const foxBtn     = document.getElementById("teamFoxBtn");
+        const penguinBtn = document.getElementById("teamPenguinBtn");
+        const label      = document.getElementById("myTeamLabel");
+        const warning    = document.getElementById("teamWarning");
+        [foxBtn, penguinBtn].forEach((btn) => {
+          const t = btn.dataset.team;
+          const meta = TEAM_META[t];
+          btn.classList.toggle(meta.border, team === t);
+          btn.classList.toggle("border-slate-700", team !== t);
+        });
+        if (team && TEAM_META[team]) {
+          const m = TEAM_META[team];
+          label.textContent = `目前隊伍：${m.emoji} ${m.name}`;
+          label.className = `mt-3 text-center text-sm font-semibold ${m.text}`;
+          warning.classList.add("hidden");
+        } else {
+          label.textContent = "尚未選擇隊伍";
+          label.className = "mt-3 text-center text-sm text-slate-400";
+          warning.classList.remove("hidden");
+        }
+      }
+
+      document.querySelectorAll(".team-btn").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const team = btn.dataset.team;
+          socket.emit("player:select_team", { team });
+          updateTeamUI(team);
+        });
+      });
+
+      document.getElementById("readyBtn").addEventListener("click", function () {
+        socket.emit("player:ready_next");
+        this.disabled = true;
+        this.textContent = "已送出準備";
+      });
+
+      // iOS：使用者點擊按鈕 → 在此使用者手勢中申請 DeviceMotion 權限
+      document.getElementById("enableShakeBtn").addEventListener("click", function () {
+        if (shakeEnabled) return;
+        var btn = this;
+        btn.disabled = true;
+        btn.textContent = "授權中…";
+        LobbyShake.start(function () {
+          socket.emit("player:lobby_jump");
+        }).then(function (ok) {
+          if (ok) {
+            onShakeEnabled();
+          } else {
+            btn.disabled = false;
+            btn.textContent = "啟用晃動跳躍";
+            var hint = document.getElementById("shakeHint");
+            if (hint) hint.textContent = "無法取得感應器權限";
+          }
+        });
+      });
+
+      const video = document.getElementById("cam");
+      const canvas = document.getElementById("hiddenCanvas");
+      const ctx = canvas.getContext("2d", { willReadFrequently: true });
+
+      async function startCamera() {
+        const camHint = document.getElementById("camHint");
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({
+            video: { facingMode: { ideal: "environment" }, width: { ideal: 1280 } },
+            audio: false,
+          });
+          video.srcObject = stream;
+          await video.play();
+          camHint.textContent = "對準色塊後按「捕捉顏色」。";
+        } catch (e) {
+          camHint.textContent = "無法開啟相機，請使用 https（ngrok）。";
+        }
+      }
+
+      function sampleCenter50() {
+        const w = video.videoWidth;
+        const h = video.videoHeight;
+        if (!w || !h) return null;
+        const sampleSize = 50;
+        const sx = Math.max(0, Math.floor((w - sampleSize) / 2));
+        const sy = Math.max(0, Math.floor((h - sampleSize) / 2));
+        canvas.width = sampleSize;
+        canvas.height = sampleSize;
+        ctx.drawImage(video, sx, sy, sampleSize, sampleSize, 0, 0, sampleSize, sampleSize);
+        const img = ctx.getImageData(0, 0, sampleSize, sampleSize).data;
+        let rSum = 0, gSum = 0, bSum = 0;
+        const pixels = sampleSize * sampleSize;
+        for (let i = 0; i < img.length; i += 4) {
+          rSum += img[i];
+          gSum += img[i + 1];
+          bSum += img[i + 2];
+        }
+        return {
+          r: Math.round(rSum / pixels),
+          g: Math.round(gSum / pixels),
+          b: Math.round(bSum / pixels),
+        };
+      }
+
+      document.getElementById("captureBtn").addEventListener("click", () => {
+        const rgb = sampleCenter50();
+        if (!rgb) return;
+        const flash = document.getElementById("flashOverlay");
+        flash.classList.remove("cam-flash-once");
+        void flash.offsetWidth;
+        flash.classList.add("cam-flash-once");
+        socket.emit("player:capture", rgb);
+      });
+
+      socket.on("join:error", (d) => showJoinError(d.message || "無法加入"));
+
+      socket.on("player:init", (d) => {
+        joined = true;
+        myPlayerId = d.playerId;
+        if (d.avatars && d.avatars.length) avatarsCatalog = d.avatars;
+        selectedAvatarId = d.avatarId || selectedAvatarId;
+        updateProfilePreview(d.name, d.avatarEmoji, d.avatarColor);
+        document.getElementById("whoami").textContent = d.avatarEmoji + " " + d.name;
+        document.getElementById("waitRoom").textContent = d.roomId;
+        document.getElementById("waitCap").textContent = "最多 " + (d.maxPlayers || 30) + " 人";
+        showOnly(lobbyScreen);
+        renderAvatarPicker(lobbyAvatarGrid, (a) => updateProfilePreview(lobbyNameInput.value, a.emoji, a.color));
+        updateTeamUI(myTeam);
+        startCamera();
+      });
+
+      socket.on("player:profile_updated", (d) => {
+        selectedAvatarId = d.avatarId;
+        updateProfilePreview(d.name, d.avatarEmoji, d.avatarColor);
+        document.getElementById("whoami").textContent = d.avatarEmoji + " " + d.name;
+        profileSaved.classList.remove("hidden");
+      });
+
+      socket.on("lobby:update", (data) => {
+        if (!joined) return;
+        if (data.teamScores && !settlementPlaying) {
+          lastTeamScores = {
+            fox: data.teamScores.fox != null ? data.teamScores.fox : 0,
+            penguin: data.teamScores.penguin != null ? data.teamScores.penguin : 0,
+          };
+        }
+        if (data.phase === "lobby" && !settlementPlaying && !isOverScreenVisible()) {
+          showOnly(lobbyScreen);
+          renderLobbyPlayers(data.players);
+          const me = (data.players || []).find((p) => p.id === myPlayerId);
+          if (me) {
+            selectedAvatarId = me.avatarId;
+            updateProfilePreview(me.name, me.avatarEmoji, me.avatarColor);
+            if (me.team !== myTeam) updateTeamUI(me.team);
+          }
+        } else if (data.phase === "lobby" && settlementPlaying) {
+          renderLobbyPlayers(data.players);
+        }
+        if (data.avatars && data.avatars.length) {
+          avatarsCatalog = data.avatars;
+          renderAvatarPicker(lobbyAvatarGrid, (a) =>
+            updateProfilePreview(lobbyNameInput.value, a.emoji, a.color)
+          );
+        }
+      });
+
+      socket.on("round:start", (payload) => {
+        showOnly(gameScreen);
+        document.getElementById("revealStrip").classList.add("hidden");
+        document.getElementById("playerRevealList").innerHTML = "";
+        document.getElementById("readyBar").classList.add("hidden");
+        document.getElementById("captureBtn").disabled = false;
+        roundEndsAt = payload.endsAt;
+        if (timerId) clearInterval(timerId);
+        timerId = setInterval(() => {
+          const left = Math.max(0, Math.ceil((roundEndsAt - Date.now()) / 1000));
+          document.getElementById("timerSmall").textContent = String(left);
+        }, 300);
+        const t = payload.target;
+        const hex = rgbToHex(t.r, t.g, t.b);
+        document.getElementById("targetMini").style.backgroundColor = hex;
+        document.getElementById("targetMiniHex").textContent = hex;
+        document.getElementById("roundSmall").textContent =
+          "第 " + payload.roundDisplay + " / " + payload.totalRounds + " 關";
+      });
+
+      socket.on("capture:ack", (ack) => {
+        const best = ack.bestRgb || ack.rgb;
+        const hex = rgbToHex(best.r, best.g, best.b);
+        document.getElementById("lastCap").style.backgroundColor = hex;
+        document.getElementById("lastCapInfo").textContent = ack.acceptedAsBest ? "已刷新最佳" : "未刷新最佳";
+      });
+
+      socket.on("reveal:step", (ev) => {
+        const strip = document.getElementById("revealStrip");
+        strip.classList.remove("hidden");
+        const li = document.createElement("li");
+        li.className = "flex justify-between rounded-lg border border-slate-800 px-3 py-2";
+        li.innerHTML = escapeHtml(ev.name) + " <span>" + ev.scoreThisRound + " 分</span>";
+        document.getElementById("playerRevealList").appendChild(li);
+      });
+
+      socket.on("next_round:offer", () => {
+        document.getElementById("readyBar").classList.remove("hidden");
+        const rb = document.getElementById("readyBtn");
+        rb.disabled = false;
+        rb.textContent = "我準備好了";
+      });
+
+      socket.on("next_round:countdown", () => {
+        document.getElementById("readyBar").classList.add("hidden");
+      });
+
+      socket.on("game:over", (data) => {
+        if (timerId) clearInterval(timerId);
+        if (stream) {
+          stream.getTracks().forEach((t) => t.stop());
+          stream = null;
+        }
+        playGameOverSettlement(data);
+      });
+
+      socket.on("party:return_lobby", () => {
+        if (settlementPlaying) {
+          pendingReturnLobby = true;
+          return;
+        }
+        if (returnLobbyTimer) {
+          clearTimeout(returnLobbyTimer);
+          returnLobbyTimer = null;
+        }
+        returnToLobbyAfterSettlement();
+      });
+
+      socket.on("room:closed", () => {
+        showJoinError("房間已關閉");
+        showOnly(joinScreen);
+        joined = false;
+      });
+
+    })();
+  </script>
+</body>
+</html>

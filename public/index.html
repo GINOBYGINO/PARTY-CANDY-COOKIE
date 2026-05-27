@@ -1,0 +1,677 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>派對遊戲平台 — 主機</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdn.socket.io/4.8.1/socket.io.min.js" crossorigin="anonymous"></script>
+  <script src="/js/app-version.js"></script>
+  <script src="/js/lobby-balls.js"></script>
+  <script src="/js/final-settlement.js"></script>
+  <style>
+    @keyframes hostPhaseIn {
+      from { opacity: 0; transform: translateY(0.6rem) scale(0.99); }
+      to { opacity: 1; transform: translateY(0) scale(1); }
+    }
+    .host-phase-animate { animation: hostPhaseIn 0.38s ease-out both; }
+    @keyframes hostRevealPulse {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.85; }
+    }
+    .reveal-line-pop { animation: hostRevealPulse 0.45s ease-out; }
+    @keyframes revealRowEnter {
+      from { opacity: 0; transform: translateY(0.45rem); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+    .reveal-row-enter { animation: revealRowEnter 0.38s ease-out both; }
+    @keyframes totalRankRowIn {
+      from { opacity: 0.35; }
+      to { opacity: 1; }
+    }
+    .total-rank-row-in { animation: totalRankRowIn 0.3s ease-out both; }
+    #ballArena {
+      background:
+        radial-gradient(ellipse 80% 50% at 50% 0%, rgba(251, 191, 36, 0.08), transparent),
+        radial-gradient(ellipse 60% 40% at 80% 100%, rgba(59, 130, 246, 0.06), transparent),
+        linear-gradient(180deg, #0f172a 0%, #020617 100%);
+    }
+    .game-card-selected {
+      box-shadow: 0 0 0 2px rgb(251 191 36), 0 8px 24px rgba(251, 191, 36, 0.15);
+    }
+    #teamScoreboard {
+      background: linear-gradient(135deg, rgba(249, 115, 22, 0.12) 0%, rgba(15, 23, 42, 0.9) 45%, rgba(56, 189, 248, 0.12) 100%);
+      box-shadow:
+        0 0 32px rgba(249, 115, 22, 0.15),
+        0 0 32px rgba(56, 189, 248, 0.15),
+        inset 0 1px 0 rgba(255, 255, 255, 0.06);
+    }
+    .team-score-fox { text-shadow: 0 0 20px rgba(249, 115, 22, 0.5); }
+    .team-score-penguin { text-shadow: 0 0 20px rgba(56, 189, 248, 0.5); }
+  </style>
+</head>
+<body class="min-h-screen bg-slate-950 text-slate-100 antialiased">
+  <!-- 派對大廳 -->
+  <div id="partyLobby" class="flex h-screen flex-col overflow-hidden">
+    <header class="relative z-20 grid shrink-0 grid-cols-[1fr_auto_1fr] items-center gap-3 border-b border-slate-800/80 bg-slate-950/90 px-4 py-3 backdrop-blur md:px-6">
+      <div class="min-w-0">
+        <p class="text-xs uppercase tracking-[0.25em] text-amber-400/90">Party Games</p>
+        <h1 class="text-xl font-bold text-white md:text-2xl">派對大廳</h1>
+      </div>
+      <!-- 隊伍計分板（置中強調） -->
+      <div id="teamScoreboard" class="hidden flex-col items-center gap-1 rounded-2xl border border-slate-600/60 px-6 py-2.5 md:flex-row md:gap-5 md:px-8 md:py-3">
+        <div class="flex items-center gap-2 team-score-fox">
+          <span class="text-2xl md:text-3xl">🦊</span>
+          <span id="foxScore" class="font-mono text-3xl font-black text-orange-400 md:text-4xl">0</span>
+        </div>
+        <div class="flex flex-col items-center">
+          <span class="text-xs font-bold uppercase tracking-widest text-slate-500">VS</span>
+          <span class="mt-0.5 rounded-full bg-slate-800/80 px-2.5 py-0.5 text-[10px] text-slate-400">第 <span id="gamesPlayedBadge">1</span> 局</span>
+        </div>
+        <div class="flex items-center gap-2 team-score-penguin">
+          <span id="penguinScore" class="font-mono text-3xl font-black text-sky-400 md:text-4xl">0</span>
+          <span class="text-2xl md:text-3xl">🐧</span>
+        </div>
+      </div>
+      <div class="flex items-center justify-end gap-4 md:gap-6">
+        <div class="text-right">
+          <p class="text-xs text-slate-500">房號</p>
+          <p id="roomIdBadge" class="font-mono text-2xl font-bold tracking-widest text-amber-300 md:text-3xl">—</p>
+        </div>
+        <div class="text-right">
+          <p class="text-xs text-slate-500">玩家</p>
+          <p id="playerCount" class="font-mono text-lg text-white">0 / 30</p>
+        </div>
+        <p id="appVersionHost" class="hidden text-right font-mono text-[10px] text-slate-600 sm:block">v—</p>
+        <p id="connState" class="hidden text-sm text-amber-300/90 sm:block">連線中…</p>
+      </div>
+    </header>
+
+    <div class="relative flex min-h-0 flex-1 flex-col overflow-hidden lg:flex-row">
+      <div id="ballArena" class="relative min-h-0 flex-1 overflow-hidden"></div>
+
+      <aside class="relative z-10 flex max-h-[48vh] min-h-0 w-full shrink-0 flex-col border-t border-slate-800 bg-slate-900/95 lg:max-h-none lg:h-full lg:w-80 lg:border-l lg:border-t-0">
+        <!-- QR 固定區（不捲動） -->
+        <div class="shrink-0 border-b border-slate-800 p-4">
+          <h2 class="text-sm font-semibold text-white">加入房間</h2>
+          <p class="mt-1 text-xs text-slate-400">掃描 QR（需 https）</p>
+          <div class="mt-3 flex justify-center rounded-xl bg-white p-2">
+            <img id="qrImg" alt="Room QR" class="h-32 w-32 object-contain lg:h-36 lg:w-36" />
+          </div>
+          <p id="joinUrlText" class="mt-2 line-clamp-2 break-all text-center text-[10px] text-slate-500"></p>
+          <p id="qrWarn" class="mt-2 hidden text-center text-xs text-rose-400"></p>
+          <div class="mt-3 space-y-2">
+            <label class="text-xs text-slate-400">公開網址（ngrok）</label>
+            <div class="flex gap-2">
+              <input id="publicUrlInput" type="url" placeholder="https://xxxx.ngrok-free.app"
+                class="w-full rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 text-xs text-white focus:border-amber-500 focus:outline-none" />
+              <button id="saveUrlBtn" type="button"
+                class="shrink-0 rounded-lg bg-amber-500 px-3 py-1.5 text-xs font-semibold text-slate-900">更新</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- 遊戲選擇（面板內獨立捲動） -->
+        <div class="min-h-0 flex-1 overflow-y-auto overscroll-contain p-4">
+          <p class="text-xs font-medium uppercase tracking-wider text-slate-500">選擇遊戲</p>
+          <div id="gameCards" class="mt-3 flex flex-col gap-2"></div>
+          <div id="colorHuntOptions" class="mt-4 hidden">
+            <label class="text-xs text-slate-400">色彩尋寶 — 關卡數</label>
+            <select id="totalRoundsSelect"
+              class="mt-1 w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-white focus:border-amber-500 focus:outline-none">
+              <option value="3">3 關</option>
+              <option value="5">5 關</option>
+              <option value="8">8 關</option>
+              <option value="10" selected>10 關</option>
+              <option value="15">15 關</option>
+              <option value="20">20 關</option>
+              <option value="30">30 關</option>
+            </select>
+          </div>
+        </div>
+
+        <!-- 開始按鈕固定區 -->
+        <div class="shrink-0 border-t border-slate-800 bg-slate-950/80 p-4">
+          <button id="startBtn" type="button" disabled
+            class="w-full rounded-xl bg-emerald-500 py-3.5 text-lg font-bold text-slate-950 shadow-lg shadow-emerald-900/30 hover:bg-emerald-400 disabled:cursor-not-allowed disabled:bg-slate-700 disabled:text-slate-500 disabled:shadow-none">
+            開始遊戲
+          </button>
+          <p id="hostError" class="mt-2 hidden text-center text-sm text-rose-400"></p>
+        </div>
+      </aside>
+    </div>
+  </div>
+
+  <!-- 色彩尋寶遊戲畫面 -->
+  <div id="gamePanel" class="mx-auto hidden max-w-5xl px-4 py-8">
+    <header class="mb-6 flex items-center justify-between border-b border-slate-800 pb-4">
+      <div>
+        <p class="text-xs uppercase tracking-wider text-emerald-400/90">進行中</p>
+        <h2 class="text-2xl font-bold text-white">色彩尋寶</h2>
+      </div>
+      <p id="gameRoundLabel" class="font-mono text-amber-300"></p>
+    </header>
+
+    <div id="playingPhase" class="hidden">
+      <div data-phase-inner class="grid gap-6 lg:grid-cols-3">
+        <div class="lg:col-span-2 rounded-2xl border border-emerald-900/30 bg-slate-900/60 p-6">
+          <div class="flex flex-wrap items-center justify-between gap-4">
+            <p id="roundLabel" class="text-2xl font-bold text-white">第 1 / 10 關</p>
+            <p id="timerBig" class="font-mono text-5xl font-black text-amber-300">20</p>
+          </div>
+          <div class="mt-6 flex flex-col items-center gap-4 md:flex-row">
+            <div id="targetSwatch" class="h-40 w-full max-w-md rounded-2xl border border-slate-700 md:w-1/2"></div>
+            <div class="text-center md:text-left">
+              <p id="targetRgb" class="font-mono text-lg text-white"></p>
+              <p id="targetHex" class="font-mono text-sm text-slate-400"></p>
+            </div>
+          </div>
+        </div>
+        <div class="rounded-2xl border border-slate-800 bg-slate-900/60 p-6">
+          <h3 class="text-sm font-semibold text-slate-200">本關捕捉進度</h3>
+          <ul id="roundRankingLive" class="mt-3 max-h-72 space-y-2 overflow-y-auto text-sm"></ul>
+        </div>
+      </div>
+    </div>
+
+    <div id="revealPhase" class="hidden">
+      <div data-phase-inner class="rounded-2xl border border-purple-900/35 bg-slate-900/60 p-6">
+        <h3 class="text-lg font-semibold text-white">揭榜</h3>
+        <p id="revealLine" class="mt-4 min-h-[2rem] text-xl text-amber-200"></p>
+        <div class="mt-6 grid gap-6 lg:grid-cols-2">
+          <ul id="roundRankingReveal" class="space-y-2 text-sm"></ul>
+          <ul id="totalRanking" class="space-y-2 text-sm"></ul>
+        </div>
+      </div>
+    </div>
+
+    <div id="readyPhase" class="hidden">
+      <div data-phase-inner class="rounded-2xl border border-amber-900/50 bg-amber-950/30 p-6">
+        <p id="readyProgress" class="text-amber-100"></p>
+        <button id="forceNextBtn" type="button"
+          class="mt-4 rounded-xl border border-amber-600/60 bg-amber-600/20 px-5 py-2 text-sm font-semibold text-amber-100">
+          主機強制開始</button>
+        <p id="countdownOverlay" class="mt-6 hidden text-center font-mono text-4xl font-bold text-white"></p>
+      </div>
+    </div>
+  </div>
+
+  <div id="endPanel" class="fixed inset-0 z-[60] hidden flex-col items-center justify-center overflow-y-auto bg-slate-950/95 px-4 py-10 text-center backdrop-blur-sm">
+    <h2 id="endTitle" class="text-2xl font-bold text-emerald-200 md:text-3xl">遊戲結束</h2>
+    <p id="endMessage" class="mt-2 max-w-md text-slate-300"></p>
+    <div id="endTeamResult" class="mt-6 hidden w-full max-w-md"></div>
+    <p class="mt-6 text-xs font-medium uppercase tracking-wider text-slate-500">個人總分</p>
+    <ul id="finalRanking" class="mx-auto mt-3 w-full max-w-md space-y-2 text-left text-sm"></ul>
+    <button id="backLobbyBtn" type="button"
+      class="mt-8 hidden rounded-xl bg-amber-500 px-8 py-3 font-bold text-slate-950 hover:bg-amber-400">
+      回到派對大廳
+    </button>
+  </div>
+
+  <div id="startCountdownBackdrop"
+    class="fixed inset-0 z-[70] hidden flex-col items-center justify-center bg-slate-950/90 backdrop-blur-sm">
+    <p class="text-sm uppercase tracking-[0.3em] text-amber-400/90">即將開始</p>
+    <p id="startCountdownText" class="mt-4 font-mono text-8xl font-black text-amber-300"></p>
+  </div>
+
+  <script>
+    (function () {
+      const socket = io({ query: { role: "host" } });
+      const el = (id) => document.getElementById(id);
+
+      const partyLobby = el("partyLobby");
+      const gamePanel = el("gamePanel");
+      const endPanel = el("endPanel");
+      const ballArena = el("ballArena");
+      const lobbyBalls = new LobbyBalls(ballArena);
+      lobbyBalls.start();
+
+      let selectedGameId = "color-hunt";
+      let maxPlayers = 30;
+      let minRounds = 1;
+      let maxRounds = 30;
+      let roundEndsAt = 0;
+      let timerHandle = null;
+      let audioCtx = null;
+      let gamesCatalog = [];
+      let lastTeamScores = { fox: 0, penguin: 0 };
+      let settlementPlaying = false;
+      let pendingReturnLobby = false;
+      let settlementSafetyTimer = null;
+
+      const gameCards = el("gameCards");
+      const totalRoundsSelect = el("totalRoundsSelect");
+      const colorHuntOptions = el("colorHuntOptions");
+      const startBtn = el("startBtn");
+      const hostError = el("hostError");
+
+      function ensureAudio() {
+        if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        if (audioCtx.state === "suspended") audioCtx.resume();
+      }
+      function playBeep(freq, type, duration) {
+        ensureAudio();
+        const osc = audioCtx.createOscillator();
+        const gain = audioCtx.createGain();
+        osc.type = type || "sine";
+        osc.frequency.value = freq;
+        gain.gain.setValueAtTime(0.08, audioCtx.currentTime);
+        gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + duration);
+        osc.connect(gain);
+        gain.connect(audioCtx.destination);
+        osc.start();
+        osc.stop(audioCtx.currentTime + duration);
+      }
+
+      function escapeHtml(s) {
+        return String(s)
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;");
+      }
+
+      function rgbToHex(r, g, b) {
+        const h = (n) => n.toString(16).padStart(2, "0");
+        return "#" + h(r) + h(g) + h(b);
+      }
+
+      function showLobby() {
+        clearSettlementSafetyTimer();
+        if (settlementPlaying) {
+          pendingReturnLobby = true;
+          return;
+        }
+        settlementPlaying = false;
+        pendingReturnLobby = false;
+        if (window.FinalSettlement) FinalSettlement.cancel();
+        partyLobby.classList.remove("hidden");
+        partyLobby.classList.add("flex");
+        gamePanel.classList.add("hidden");
+        endPanel.classList.add("hidden");
+        endPanel.classList.remove("flex");
+        lobbyBalls.start();
+      }
+
+      function showEndPanel() {
+        partyLobby.classList.add("hidden");
+        partyLobby.classList.remove("flex");
+        gamePanel.classList.add("hidden");
+        endPanel.classList.remove("hidden");
+        endPanel.classList.add("flex");
+        lobbyBalls.stop();
+      }
+
+      function clearSettlementSafetyTimer() {
+        if (settlementSafetyTimer) {
+          clearTimeout(settlementSafetyTimer);
+          settlementSafetyTimer = null;
+        }
+      }
+
+      function finishSettlementReturnLobby(teamScores, gamesPlayed) {
+        clearSettlementSafetyTimer();
+        settlementPlaying = false;
+        pendingReturnLobby = false;
+        if (teamScores) {
+          lastTeamScores = { fox: teamScores.fox, penguin: teamScores.penguin };
+          updateTeamScoreboard(teamScores, gamesPlayed);
+        }
+        showLobby();
+      }
+
+      function playGameOverSettlement(data) {
+        clearSettlementSafetyTimer();
+        const prevTeamScores = { fox: lastTeamScores.fox, penguin: lastTeamScores.penguin };
+        settlementPlaying = true;
+        pendingReturnLobby = true;
+        showEndPanel();
+        settlementSafetyTimer = setTimeout(function () {
+          finishSettlementReturnLobby(data.teamScores, data.gamesPlayed);
+        }, 15000);
+        if (!window.FinalSettlement) {
+          finishSettlementReturnLobby(data.teamScores, data.gamesPlayed);
+          return;
+        }
+        FinalSettlement.animate({
+          ranking: data.ranking || [],
+          teamScores: data.teamScores,
+          prevTeamScores: prevTeamScores,
+          message: data.message || "",
+          containers: {
+            titleEl: el("endTitle"),
+            messageEl: el("endMessage"),
+            teamEl: el("endTeamResult"),
+            listEl: el("finalRanking"),
+            ctaEl: el("backLobbyBtn"),
+          },
+          onChampionReveal: function () {
+            try {
+              playBeep(1040, "triangle", 0.35);
+            } catch (e) {}
+          },
+          onComplete: function () {
+            finishSettlementReturnLobby(data.teamScores, data.gamesPlayed);
+          },
+        });
+      }
+
+      function showGame() {
+        partyLobby.classList.add("hidden");
+        partyLobby.classList.remove("flex");
+        gamePanel.classList.remove("hidden");
+        endPanel.classList.add("hidden");
+        lobbyBalls.stop();
+      }
+
+      function renderGameCards(games) {
+        gamesCatalog = games || [];
+        gameCards.innerHTML = "";
+        gamesCatalog.forEach((g) => {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.dataset.gameId = g.id;
+          const selected = g.id === selectedGameId;
+          const disabled = !g.available;
+          btn.className =
+            "game-card w-full rounded-2xl border border-slate-700 bg-slate-900/80 px-4 py-3 text-left transition " +
+            (selected ? "game-card-selected border-amber-500/60 " : "") +
+            (disabled ? "cursor-not-allowed opacity-45 " : "hover:border-slate-500 ");
+          btn.innerHTML =
+            '<div class="flex items-start gap-3">' +
+            '<span class="text-2xl">' +
+            escapeHtml(g.icon) +
+            '</span><div class="min-w-0 flex-1">' +
+            '<p class="font-semibold text-white">' +
+            escapeHtml(g.name) +
+            '</p><p class="mt-0.5 text-xs text-slate-400">' +
+            escapeHtml(g.description) +
+            "</p></div></div>";
+          if (!disabled) {
+            btn.addEventListener("click", () => {
+              selectedGameId = g.id;
+              renderGameCards(gamesCatalog);
+              colorHuntOptions.classList.toggle("hidden", selectedGameId !== "color-hunt");
+              updateStartBtn();
+            });
+          }
+          gameCards.appendChild(btn);
+        });
+        colorHuntOptions.classList.toggle("hidden", selectedGameId !== "color-hunt");
+      }
+
+      function updateStartBtn(players) {
+        const list = players != null ? players : [];
+        const count = list.length;
+        const game = gamesCatalog.find((g) => g.id === selectedGameId);
+        const minP = game && game.minPlayers != null ? game.minPlayers : 1;
+        const unassigned = list.filter((p) => !p.team).length;
+        if (unassigned > 0 && count > 0) {
+          startBtn.disabled = true;
+          hostError.textContent = `有 ${unassigned} 位玩家尚未選擇隊伍。`;
+          hostError.classList.remove("hidden");
+        } else {
+          hostError.classList.add("hidden");
+          startBtn.disabled = count < minP || !(game && game.available);
+        }
+      }
+
+      function applyQr(qr) {
+        if (qr && qr.dataUrl) el("qrImg").src = qr.dataUrl;
+        el("joinUrlText").textContent = (qr && qr.joinUrl) || "";
+        const warn = el("qrWarn");
+        if (qr && qr.warning) {
+          warn.classList.remove("hidden");
+          warn.textContent = "請設定 ngrok https 網址後按「更新」。";
+        } else warn.classList.add("hidden");
+      }
+
+      function updateTeamScoreboard(teamScores, gamesPlayed) {
+        if (!teamScores) return;
+        const board = el("teamScoreboard");
+        board.classList.remove("hidden");
+        board.classList.add("flex");
+        el("foxScore").textContent = teamScores.fox != null ? teamScores.fox : 0;
+        el("penguinScore").textContent = teamScores.penguin != null ? teamScores.penguin : 0;
+        el("gamesPlayedBadge").textContent = gamesPlayed != null ? gamesPlayed + 1 : 1;
+      }
+
+      updateTeamScoreboard({ fox: 0, penguin: 0 }, 0);
+
+      function onLobbyUpdate(data) {
+        el("roomIdBadge").textContent = data.roomId;
+        if (data.maxPlayers != null) maxPlayers = data.maxPlayers;
+        const players = data.players || [];
+        el("playerCount").textContent = players.length + " / " + maxPlayers;
+        lobbyBalls.setPlayers(players);
+        if (data.qr) applyQr(data.qr);
+        if (data.games) renderGameCards(data.games);
+        if (data.colorHuntRounds != null) {
+          totalRoundsSelect.value = String(data.colorHuntRounds);
+        }
+        if (data.colorHuntMinRounds != null) minRounds = data.colorHuntMinRounds;
+        if (data.colorHuntMaxRounds != null) maxRounds = data.colorHuntMaxRounds;
+        if (data.teamScores && !settlementPlaying) {
+          lastTeamScores = {
+            fox: data.teamScores.fox != null ? data.teamScores.fox : 0,
+            penguin: data.teamScores.penguin != null ? data.teamScores.penguin : 0,
+          };
+        }
+        updateTeamScoreboard(data.teamScores, data.gamesPlayed);
+        updateStartBtn(players);
+        if (data.phase === "lobby" && !settlementPlaying) showLobby();
+      }
+
+      function stopTimer() {
+        if (timerHandle) {
+          clearInterval(timerHandle);
+          timerHandle = null;
+        }
+      }
+
+      function startTimer(endsAt) {
+        roundEndsAt = endsAt;
+        stopTimer();
+        let lastSec = null;
+        timerHandle = setInterval(() => {
+          const left = Math.max(0, Math.ceil((roundEndsAt - Date.now()) / 1000));
+          el("timerBig").textContent = String(left);
+          if (lastSec !== null && left < lastSec && left <= 5 && left > 0) playBeep(800, "sine", 0.08);
+          lastSec = left;
+        }, 250);
+      }
+
+      function showHostPhase(phase) {
+        ["playing", "reveal", "ready"].forEach((name) => {
+          const node = el(name + "Phase");
+          if (name === phase) {
+            node.classList.remove("hidden");
+            const inner = node.querySelector("[data-phase-inner]");
+            if (inner) {
+              inner.classList.remove("host-phase-animate");
+              void inner.offsetWidth;
+              inner.classList.add("host-phase-animate");
+            }
+          } else node.classList.add("hidden");
+        });
+      }
+
+      function fillSubmittedStatusList(container, players) {
+        container.innerHTML = "";
+        [...players]
+          .sort((a, b) => (a.submitted === b.submitted ? 0 : a.submitted ? -1 : 1))
+          .forEach((p) => {
+            const row = document.createElement("li");
+            row.className = "flex justify-between rounded-lg border border-slate-800 bg-slate-950/50 px-3 py-2";
+            row.innerHTML =
+              '<span>' +
+              escapeHtml(p.name) +
+              '</span><span class="' +
+              (p.submitted ? "text-emerald-400" : "text-slate-500") +
+              '">' +
+              (p.submitted ? "已捕捉" : "等待中") +
+              "</span>";
+            container.appendChild(row);
+          });
+      }
+
+      function renderTotalRanking(ranking) {
+        const list = el("totalRanking");
+        list.innerHTML = "";
+        ranking.forEach((p, idx) => {
+          const row = document.createElement("li");
+          row.className = "flex justify-between rounded-lg border border-slate-800 px-3 py-2";
+          row.innerHTML =
+            (idx + 1) +
+            ". " +
+            escapeHtml(p.name) +
+            ' <span class="text-emerald-300">' +
+            p.totalScore +
+            " 分</span>";
+          list.appendChild(row);
+        });
+      }
+
+      totalRoundsSelect.addEventListener("change", () => {
+        socket.emit("host:set_color_hunt_rounds", {
+          totalRounds: parseInt(totalRoundsSelect.value, 10),
+        });
+      });
+
+      el("saveUrlBtn").addEventListener("click", () => {
+        socket.emit("host:set_public_url", { url: el("publicUrlInput").value.trim() });
+      });
+
+      startBtn.addEventListener("click", () => {
+        hostError.classList.add("hidden");
+        ensureAudio();
+        playBeep(660, "triangle", 0.12);
+        const payload = { gameId: selectedGameId };
+        if (selectedGameId === "color-hunt") {
+          payload.options = { totalRounds: parseInt(totalRoundsSelect.value, 10) };
+        }
+        socket.emit("host:start_game", payload);
+      });
+
+      el("forceNextBtn").addEventListener("click", () => socket.emit("host:force_next"));
+      el("backLobbyBtn").addEventListener("click", () => {
+        settlementPlaying = false;
+        pendingReturnLobby = false;
+        if (window.FinalSettlement) FinalSettlement.cancel();
+        showLobby();
+      });
+
+      socket.on("connect", () => {
+        el("connState").textContent = "已連線";
+        el("connState").className = "text-sm text-emerald-400";
+        socket.emit("host:register");
+      });
+      socket.on("disconnect", () => {
+        el("connState").textContent = "已斷線";
+        el("connState").className = "text-sm text-rose-400";
+      });
+      function setHostVersion(data) {
+        var clientVer = window.APP_CLIENT_VERSION || "?";
+        var serverVer = (data && data.appVersion) || "?";
+        var verEl = el("appVersionHost");
+        verEl.classList.remove("hidden");
+        verEl.textContent = "客戶端 " + clientVer + " · 伺服器 " + serverVer;
+      }
+      fetch("/api/version")
+        .then(function (r) { return r.json(); })
+        .then(function (data) { setHostVersion(data); })
+        .catch(function () {});
+      socket.on("host:init", (data) => {
+        setHostVersion(data);
+        onLobbyUpdate(data);
+      });
+      socket.on("lobby:update", onLobbyUpdate);
+      socket.on("lobby:ball_jump", function (payload) {
+        if (payload && payload.playerId) lobbyBalls.impulsePlayer(payload.playerId);
+      });
+      socket.on("qr:update", applyQr);
+      socket.on("host:error", (d) => {
+        hostError.textContent = d.message || "無法開始";
+        hostError.classList.remove("hidden");
+      });
+
+      socket.on("round:start", (payload) => {
+        showGame();
+        el("startCountdownBackdrop").classList.add("hidden");
+        el("startCountdownBackdrop").classList.remove("flex");
+        showHostPhase("playing");
+        const t = payload.target;
+        const hex = rgbToHex(t.r, t.g, t.b);
+        el("targetSwatch").style.backgroundColor = hex;
+        el("targetRgb").textContent = "RGB(" + t.r + ", " + t.g + ", " + t.b + ")";
+        el("targetHex").textContent = hex.toUpperCase();
+        el("roundLabel").textContent = "第 " + payload.roundDisplay + " / " + payload.totalRounds + " 關";
+        el("gameRoundLabel").textContent = el("roundLabel").textContent;
+        el("roundRankingLive").innerHTML = "";
+        el("roundRankingReveal").innerHTML = "";
+        el("revealLine").textContent = "";
+        startTimer(payload.endsAt);
+        playBeep(520, "sine", 0.15);
+      });
+
+      socket.on("ranking:update", (data) => renderTotalRanking(data.ranking || []));
+      socket.on("round:status", (data) => fillSubmittedStatusList(el("roundRankingLive"), data.players || []));
+
+      socket.on("reveal:step", (ev) => {
+        showHostPhase("reveal");
+        el("revealLine").textContent =
+          ev.name + " — 本關 " + ev.scoreThisRound + " 分（Δ" + ev.deltaE + "）";
+        if (ev.isChampionReveal) playBeep(1040, "triangle", 0.35);
+      });
+
+      socket.on("next_round:offer", () => {
+        showHostPhase("ready");
+        el("revealLine").textContent = "請玩家準備下一關";
+      });
+      socket.on("next_round:ready_progress", (p) => {
+        el("readyProgress").textContent =
+          "已準備 " + p.readyCount + " / " + p.totalPlayers + "（過半 " + p.majorityNeeded + "）";
+      });
+      socket.on("next_round:countdown", (c) => {
+        if (c.isGameStart) {
+          showGame();
+          const bd = el("startCountdownBackdrop");
+          bd.classList.remove("hidden");
+          bd.classList.add("flex");
+          el("startCountdownText").textContent = c.value > 0 ? String(c.value) : "GO!";
+          if (c.value <= 0) setTimeout(() => {
+            bd.classList.add("hidden");
+            bd.classList.remove("flex");
+          }, 650);
+          return;
+        }
+        showHostPhase("ready");
+        const ov = el("countdownOverlay");
+        ov.classList.remove("hidden");
+        ov.textContent = c.value > 0 ? "下一關 " + c.value : "GO!";
+      });
+
+      socket.on("game:over", (data) => {
+        stopTimer();
+        playGameOverSettlement(data);
+      });
+
+      socket.on("party:return_lobby", () => {
+        stopTimer();
+        if (settlementPlaying) {
+          pendingReturnLobby = true;
+          return;
+        }
+        showLobby();
+      });
+
+      socket.on("room:closed", () => {
+        el("connState").textContent = "房間已關閉";
+        el("connState").className = "text-sm text-rose-400";
+      });
+
+      document.body.addEventListener("click", ensureAudio, { once: true });
+    })();
+  </script>
+</body>
+</html>
